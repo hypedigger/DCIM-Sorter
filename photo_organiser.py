@@ -35,8 +35,8 @@ from PyQt6.QtGui import (
 )
 
 # ── Versioning ─────────────────────────────────────────────────────────────
-VERSION      = 47
-CREATED      = "23/11/2026 à 16:00"
+VERSION      = 48
+CREATED      = "28/12/2026 à 20:29"
 APP_NAME     = "DCIM Sorter"
 WINDOW_TITLE = f"{APP_NAME}  ·  {VERSION} - {CREATED}"
 
@@ -1090,10 +1090,12 @@ def _mtp_default_path(subdir: str = 'Camera') -> list[str] | None:
     return fallback
 
 
-def _mtp_children(parts: list[str]) -> list[dict]:
+def _mtp_children(parts: list[str], count: bool = True) -> list[dict]:
     """Sous-dossiers d'un chemin MTP : [{'name', 'parts', 'items'}, …].
 
     `parts` vide = racines de stockage de chaque appareil connecté.
+    `count=False` saute le comptage des éléments ('items' vaut 0) : compter
+    un dossier de plusieurs milliers de fichiers prend plusieurs secondes.
     """
     out: list[dict] = []
     if not parts:
@@ -1115,7 +1117,7 @@ def _mtp_children(parts: list[str]) -> list[dict]:
             if sub.IsFolder:
                 out.append({'name':  sub.Name,
                             'parts': parts + [sub.Name],
-                            'items': _mtp_item_count(sub)})
+                            'items': _mtp_item_count(sub) if count else 0})
     except Exception:
         pass
     return out
@@ -2785,16 +2787,20 @@ class _TabButton(QPushButton):
                 }}
             """)
         else:
-            bg  = "rgba(0,0,0,10)"  if light else "rgba(255,255,255,12)"
-            fg  = t['dim']
-            hov = "rgba(0,0,0,20)"  if light else "rgba(255,255,255,22)"
+            # Onglet inactif : texte plein et contour d'accent, pour qu'il
+            # se lise comme cliquable (en gris éteint il paraissait désactivé)
+            bg  = "rgba(0,0,0,14)"  if light else "rgba(255,255,255,20)"
+            hov = "rgba(0,0,0,30)"  if light else "rgba(255,255,255,44)"
+            ac  = QColor(t['a1'])
+            edge = f"rgba({ac.red()},{ac.green()},{ac.blue()},150)"
             self.setStyleSheet(f"""
                 QPushButton {{
-                    background: {bg}; color: {fg};
-                    font-size: 10pt; border: none;
-                    border-radius: 8px; padding: 4px 18px;
+                    background: {bg}; color: {t['text']};
+                    font-size: 10pt; border: 1px solid {edge};
+                    border-radius: 8px; padding: 3px 17px;
                 }}
-                QPushButton:hover {{ background: {hov}; color: {t['text']}; }}
+                QPushButton:hover {{ background: {hov};
+                    border: 1px solid {t['a1']}; }}
             """)
 
 
@@ -3841,7 +3847,9 @@ class _MtpDefaultPathWorker(QThread):
             pythoncom.CoInitialize()
             try:
                 parts = _mtp_default_path('Camera') or []
-                siblings = _mtp_children(parts[:-1]) if len(parts) > 1 else []
+                # le menu n'affiche que les noms : pas de comptage ici
+                siblings = (_mtp_children(parts[:-1], count=False)
+                            if len(parts) > 1 else [])
                 self.result.emit(parts, siblings)
             finally:
                 pythoncom.CoUninitialize()
@@ -5170,6 +5178,9 @@ class UsbImportView(QWidget):
         if (enabled and not self._scanning
                 and self._file_count == 0):
             enabled = False
+        # Téléphone : rien à lancer tant que le dossier photos n'est pas trouvé
+        if enabled and self._source == 'mtp' and not self._path_parts:
+            enabled = False
         for btn in (self._btn_copy, self._btn_copy_move,
                     self._btn_copy_del, self._btn_dry):
             btn.setEnabled(enabled)
@@ -5177,6 +5188,9 @@ class UsbImportView(QWidget):
     def _start(self, mode: str):
         if not self._dcim:
             log.warning("_start appelé sans source définie")
+            return
+        if self._source == 'mtp' and not self._path_parts:
+            log.warning("_start ignoré : dossier du téléphone pas encore trouvé")
             return
         # Espace disque : refuse de lancer un import qui ne tiendra pas
         if mode != UsbCopyWorker.MODE_DRY_RUN and self._total_bytes > 0:
@@ -6888,6 +6902,12 @@ def main():
         sys.__excepthook__(exc_type, exc_value, exc_tb)
 
     sys.excepthook = _excepthook
+
+    # Les appels au téléphone (COM) rendent la main à chaque appel et doivent
+    # la reprendre ensuite : avec l'intervalle par défaut (5 ms) ils attendent
+    # derrière l'interface et lister un dossier prend des dizaines de secondes
+    # au lieu d'une ou deux.
+    sys.setswitchinterval(0.0005)
 
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
